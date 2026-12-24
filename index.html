@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trading Engine</title>
+<script src="https://telegram.org"></script>
+<style>
+  body {
+    background-color: #111916;
+    color: #ffffff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0;
+    padding: 20px;
+  }
+  h2 { font-size: 20px; margin-bottom: 16px; color: #e2e8f0; }
+  .card {
+    background-color: #182620;
+    border: 1px solid #263c33;
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 16px;
+  }
+  .status-header { display: flex; justify-content: space-between; align-items: center; }
+  .status-dot {
+    height: 10px; width: 10px; background-color: #22c55e;
+    border-radius: 50%; display: inline-block; margin-right: 6px;
+  }
+  .status-dot.stopped { background-color: #ef4444; }
+  .status-text { color: #4ade80; font-size: 13px; margin-top: 4px; }
+  .status-text.stopped { color: #f87171; }
+  .label { font-size: 11px; color: #94a3b8; margin-top: 14px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+  input {
+    width: 100%; box-sizing: border-box;
+    background-color: #1f332b; border: 1px solid #2e4b3f;
+    color: #4ade80; padding: 12px; border-radius: 8px;
+    font-size: 14px; font-weight: 600; outline: none;
+  }
+  .btn {
+    margin-top: 18px; width: 100%; padding: 14px;
+    border: none; border-radius: 10px; font-size: 15px;
+    font-weight: bold; color: white; cursor: pointer;
+    background-color: #e11d48; transition: 0.2s;
+  }
+  .btn.start { background-color: #16a34a; }
+</style>
+</head>
+<body>
+
+  <h2>Trading Engine</h2>
+
+  <div class="card">
+    <div class="status-header">
+      <strong>MT5 Connection</strong>
+      <span style="color:#4ade80;">⚡</span>
+    </div>
+    <div id="connStatus" class="status-text">
+      <span id="dot" class="status-dot"></span> System is actively trading
+    </div>
+
+    <div class="label">Login ID</div>
+    <input type="text" id="loginId" placeholder="477867845">
+
+    <div class="label">Broker Server</div>
+    <input type="text" id="server" placeholder="Exness-MT5Real19">
+
+    <div class="label">Password</div>
+    <input type="password" id="password" placeholder="••••••••">
+
+    <div class="label">Connected Since</div>
+    <input type="text" id="since" value="2026-12-24" readonly>
+  </div>
+
+  <div class="card">
+    <strong>Bot Engine Status</strong>
+    <div id="engineDesc" style="font-size: 13px; color: #94a3b8; margin-top: 6px;">
+      Engine is actively trading on this account.
+    </div>
+    <button id="toggleBtn" class="btn" onclick="toggleBot()">⏹ Stop Bot</button>
+  </div>
+
+<script>
+  const tg = window.Telegram.WebApp;
+  tg.expand();
+  let isRunning = true;
+
+  function toggleBot() {
+    isRunning = !isRunning;
+    const btn = document.getElementById('toggleBtn');
+    const status = document.getElementById('connStatus');
+    const desc = document.getElementById('engineDesc');
+
+    if (isRunning) {
+      btn.innerHTML = "⏹ Stop Bot";
+      btn.className = "btn";
+      status.innerHTML = '<span class="status-dot"></span> System is actively trading';
+      status.className = "status-text";
+      desc.innerText = "Engine is actively trading on this account.";
+      tg.sendData(JSON.stringify({ action: "START", login: document.getElementById('loginId').value }));
+    } else {
+      btn.innerHTML = "▶ Start Bot";
+      btn.className = "btn start";
+      status.innerHTML = '<span class="status-dot stopped"></span> System is stopped';
+      status.className = "status-text stopped";
+      desc.innerText = "Engine is currently paused.";
+      tg.sendData(JSON.stringify({ action: "STOP" }));
+    }
+  }
+</script>
+</body>
+</html>
