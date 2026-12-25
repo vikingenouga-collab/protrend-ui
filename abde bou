@@ -1,0 +1,322 @@
+//+------------------------------------------------------------------+
+//| ProTrend_EA.mq5 - Gold & Bitcoin + Buttons                      |
+//+------------------------------------------------------------------+
+#property copyright "Pro Trading Bot"
+#property version   "1.10"
+#property strict
+
+#include <Trade\Trade.mqh>
+CTrade trade;
+
+//=== المدخلات ===
+input group "=== الرموز ==="
+input string InpGoldSym   = "XAUUSD";
+input string InpBtcSym    = "BTCUSD";
+
+input group "=== الاستراتيجية ==="
+input int    InpFastEMA   = 20;
+input int    InpMidEMA    = 50;
+input int    InpSlowEMA   = 200;
+input int    InpRSIPeriod = 14;
+input int    InpATRPeriod = 14;
+
+input group "=== إدارة المخاطر ==="
+input double InpRiskPct   = 0.1;        // % المخاطرة لكل صفقة
+input double InpATR_SL    = 1.5;        // Stop Loss = ATR ×
+input double InpATR_TP    = 0.5;        // Take Profit = ATR ×
+input double InpMaxSpread = 50;
+input double InpMaxDailyLoss = 3.0;
+input bool   InpUseTrailing  = true;
+input double InpTrailStart   = 1.0;
+input double InpTrailDist    = 1.0;
+
+input group "=== الجلسات ==="
+input int    InpStartHour = 8;
+input int    InpEndHour   = 20;
+
+input long   InpMagic     = 20261217;
+
+//=== المؤشرات ===
+int hFast, hMid, hSlow, hRSI, hATR;
+
+//=== حالة البوت ===
+bool   gActive = false;                  // يبدأ متوقف — اضغط ▶ تشغيل
+double dayStartBalance = 0;
+int    lastDay = -1;
+
+//=== الأزرار ===
+#define BTN_START "btn_start"
+#define BTN_STOP  "btn_stop"
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   hFast = iMA(_Symbol, PERIOD_CURRENT, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hMid  = iMA(_Symbol, PERIOD_CURRENT, InpMidEMA,  0, MODE_EMA, PRICE_CLOSE);
+   hSlow = iMA(_Symbol, PERIOD_CURRENT, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hRSI  = iRSI(_Symbol, PERIOD_CURRENT, InpRSIPeriod, PRICE_CLOSE);
+   hATR  = iATR(_Symbol, PERIOD_CURRENT, InpATRPeriod);
+
+   if(hFast==INVALID_HANDLE || hMid==INVALID_HANDLE || hSlow==INVALID_HANDLE ||
+      hRSI==INVALID_HANDLE  || hATR==INVALID_HANDLE)
+   {
+      Print("خطأ في إنشاء المؤشرات!");
+      return(INIT_FAILED);
+   }
+
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(30);
+
+   CreateButtons();
+   UpdateButtonColors();
+
+   return(INIT_SUCCEEDED);
+}
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   IndicatorRelease(hFast); IndicatorRelease(hMid); IndicatorRelease(hSlow);
+   IndicatorRelease(hRSI);  IndicatorRelease(hATR);
+   ObjectDelete(0, BTN_START);
+   ObjectDelete(0, BTN_STOP);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| إنشاء الأزرار                                                    |
+//+------------------------------------------------------------------+
+void CreateButtons()
+{
+   int x = 20, y = 40, w = 110, h = 30;
+
+   ObjectCreate(0, BTN_START, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_START, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, BTN_START, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, BTN_START, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, BTN_START, OBJPROP_YSIZE, h);
+   ObjectSetString (0, BTN_START, OBJPROP_TEXT, "▶ تشغيل");
+   ObjectSetInteger(0, BTN_START, OBJPROP_FONTSIZE, 10);
+   ObjectSetInteger(0, BTN_START, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+
+   ObjectCreate(0, BTN_STOP, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_XDISTANCE, x + w + 10);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_YSIZE, h);
+   ObjectSetString (0, BTN_STOP, OBJPROP_TEXT, "⏹ إيقاف");
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_FONTSIZE, 10);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| تحديث ألوان الأزرار حسب الحالة                                   |
+//+------------------------------------------------------------------+
+void UpdateButtonColors()
+{
+   ObjectSetInteger(0, BTN_START, OBJPROP_BGCOLOR, gActive ? clrDarkGreen : clrLimeGreen);
+   ObjectSetInteger(0, BTN_START, OBJPROP_COLOR,  clrWhite);
+   ObjectSetInteger(0, BTN_STOP,  OBJPROP_BGCOLOR, clrCrimson);
+   ObjectSetInteger(0, BTN_STOP,  OBJPROP_COLOR,  clrWhite);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| غلق كل صفقات هذا الرمز + الماجيك                                 |
+//+------------------------------------------------------------------+
+void CloseAllPositions()
+{
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket<=0) continue;
+      if(PositionGetString(POSITION_SYMBOL)==_Symbol &&
+         PositionGetInteger(POSITION_MAGIC)==InpMagic)
+      {
+         trade.PositionClose(ticket);
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| معالجة ضغط الأزرار                                               |
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+
+   if(sparam == BTN_START && !gActive)
+   {
+      gActive = true;
+      Print("✅ البوت شغّال الآن على ", _Symbol);
+      UpdateButtonColors();
+   }
+   else if(sparam == BTN_STOP && gActive)
+   {
+      gActive = false;
+      CloseAllPositions();          // غلق الصفقة عند الإيقاف
+      Print("⛔ البوت متوقف + تم غلق الصفقة");
+      UpdateButtonColors();
+   }
+}
+
+//+------------------------------------------------------------------+
+bool HasOpenPosition()
+{
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket<=0) continue;
+      if(PositionGetString(POSITION_SYMBOL)==_Symbol &&
+         PositionGetInteger(POSITION_MAGIC)==InpMagic)
+         return true;
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+double CalcLotSize(double slPoints)
+{
+   if(slPoints <= 0) return 0;
+
+   double riskMoney = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiskPct / 100.0;
+   double tickVal   = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tickVal<=0 || tickSize<=0) return 0;
+
+   double priceDist = slPoints * _Point;
+   double lossPerLot = (priceDist / tickSize) * tickVal;
+   if(lossPerLot <= 0) return 0;
+
+   double lot = NormalizeDouble(riskMoney / lossPerLot, 2);
+
+   double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double maxLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double lotStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+
+   lot = MathMax(minLot, MathMin(maxLot, lot));
+   lot = MathFloor(lot / lotStep) * lotStep;
+
+   return NormalizeDouble(lot, 2);
+}
+
+//+------------------------------------------------------------------+
+bool DailyLossLimitHit()
+{
+   if(InpMaxDailyLoss <= 0) return false;
+
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   if(dt.day != lastDay)
+   {
+      dayStartBalance = AccountInfoDouble(ACCOUNT_BALANCE);
+      lastDay = dt.day;
+   }
+   double lossPct = (dayStartBalance - AccountInfoDouble(ACCOUNT_EQUITY))
+                    / dayStartBalance * 100.0;
+   return (lossPct >= InpMaxDailyLoss);
+}
+
+//+------------------------------------------------------------------+
+void ManageTrailing(double atr)
+{
+   if(!InpUseTrailing) return;
+
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket<=0) continue;
+      if(PositionGetString(POSITION_SYMBOL)!=_Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC)!=InpMagic) continue;
+
+      double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+      double curSL     = PositionGetDouble(POSITION_SL);
+      double curTP     = PositionGetDouble(POSITION_TP);
+      double bid       = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double ask       = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      long   type      = PositionGetInteger(POSITION_TYPE);
+
+      if(type == POSITION_TYPE_BUY)
+      {
+         double profitATR = (bid - openPrice) / atr;
+         if(profitATR >= InpTrailStart)
+         {
+            double newSL = NormalizeDouble(bid - InpTrailDist*atr, _Digits);
+            if(newSL > curSL + _Point)
+               trade.PositionModify(ticket, newSL, curTP);
+         }
+      }
+      else
+      {
+         double profitATR = (openPrice - ask) / atr;
+         if(profitATR >= InpTrailStart)
+         {
+            double newSL = NormalizeDouble(ask + InpTrailDist*atr, _Digits);
+            if(curSL==0 || newSL < curSL - _Point)
+               trade.PositionModify(ticket, newSL, curTP);
+         }
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+void OnTick()
+{
+   if(!gActive) return;                     // البوت متوقف — لا شيء
+
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   if(dt.hour < InpStartHour || dt.hour >= InpEndHour) return;
+
+   long spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+   if(spread > InpMaxSpread) return;
+
+   if(DailyLossLimitHit())
+   {
+      CloseAllPositions();
+      return;
+   }
+
+   double fast[], mid[], slow[], rsi[], atr[];
+   if(CopyBuffer(hFast,0,1,1,fast)!=1) return;
+   if(CopyBuffer(hMid ,0,1,1,mid )!=1) return;
+   if(CopyBuffer(hSlow,0,1,1,slow)!=1) return;
+   if(CopyBuffer(hRSI ,0,1,1,rsi )!=1) return;
+   if(CopyBuffer(hATR ,0,1,1,atr )!=1) return;
+
+   double atrVal = atr[0];
+   ManageTrailing(atrVal);
+
+   if(HasOpenPosition()) return;
+
+   if(dt.day_of_week == 5 && dt.hour >= 18) return;
+
+   bool bullTrend = (mid[0] > slow[0]);
+   bool bearTrend = (mid[0] < slow[0]);
+
+   bool rsiBuyOK  = (rsi[0] > 50 && rsi[0] < 70);
+   bool rsiSellOK = (rsi[0] < 50 && rsi[0] > 30);
+
+   double slPoints = InpATR_SL * atrVal / _Point;
+   double lot = CalcLotSize(slPoints);
+   if(lot <= 0) return;
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+
+   if(fast[0] > mid[0] && bullTrend && rsiBuyOK)
+   {
+      double sl = NormalizeDouble(ask - InpATR_SL*atrVal, _Digits);
+      double tp = NormalizeDouble(ask + InpATR_TP*atrVal, _Digits);
+      trade.Buy(lot, _Symbol, ask, sl, tp, "ProTrend Buy");
+   }
+   else if(fast[0] < mid[0] && bearTrend && rsiSellOK)
+   {
+      double sl = NormalizeDouble(bid + InpATR_SL*atrVal, _Digits);
+      double tp = NormalizeDouble(bid - InpATR_TP*atrVal, _Digits);
+      trade.Sell(lot, _Symbol, bid, sl, tp, "ProTrend Sell");
+   }
+}
+//+------------------------------------------------------------------+
